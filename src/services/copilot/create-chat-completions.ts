@@ -81,6 +81,9 @@ export interface ChatCompletionChunk {
 
 interface Delta {
   content?: string | null
+  // Copilot streams Claude's thinking as reasoning_text, then one reasoning_opaque (the signature).
+  reasoning_text?: string | null
+  reasoning_opaque?: string | null
   role?: "user" | "assistant" | "system" | "tool"
   tool_calls?: Array<{
     index: number
@@ -122,6 +125,8 @@ export interface ChatCompletionResponse {
 interface ResponseMessage {
   role: "assistant"
   content: string | null
+  reasoning_text?: string | null
+  reasoning_opaque?: string | null
   tool_calls?: Array<ToolCall>
 }
 
@@ -152,6 +157,8 @@ export interface ChatCompletionsPayload {
   response_format?: { type: "json_object" } | null
   seed?: number | null
   tools?: Array<Tool> | null
+  /** Turns on Claude thinking upstream; it only comes back on streaming responses. */
+  reasoning_effort?: "low" | "medium" | "high" | null
   tool_choice?:
     | "none"
     | "auto"
@@ -177,6 +184,8 @@ export interface Message {
   name?: string
   tool_calls?: Array<ToolCall>
   tool_call_id?: string
+  reasoning_text?: string
+  reasoning_opaque?: string
 }
 
 export interface ToolCall {

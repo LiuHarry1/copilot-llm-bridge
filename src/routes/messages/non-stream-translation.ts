@@ -22,6 +22,7 @@ import {
   type AnthropicUserContentBlock,
   type AnthropicUserMessage,
 } from "./anthropic-types"
+import { AnthropicRequestError } from "./errors"
 import { mapOpenAIStopReasonToAnthropic } from "./utils"
 
 // Payload translation
@@ -43,7 +44,19 @@ export function translateToOpenAI(
     user: payload.metadata?.user_id,
     tools: translateAnthropicToolsToOpenAI(payload.tools),
     tool_choice: translateAnthropicToolChoiceToOpenAI(payload.tool_choice),
+    reasoning_effort: translateThinkingToReasoningEffort(payload.thinking),
   }
+}
+
+function translateThinkingToReasoningEffort(
+  thinking: AnthropicMessagesPayload["thinking"],
+): ChatCompletionsPayload["reasoning_effort"] {
+  if (!thinking || thinking.type === "disabled") return undefined
+  if (thinking.type === "adaptive") return "medium"
+  const budget = thinking.budget_tokens ?? 0
+  if (budget < 4096) return "low"
+  if (budget < 16384) return "medium"
+  return "high"
 }
 
 function translateModelName(model: string): string {
@@ -86,10 +99,42 @@ function handleSystemPrompt(
   }
 }
 
+const USER_BLOCK_TYPES = new Set(["text", "image", "tool_result"])
+const TOOL_RESULT_BLOCK_TYPES = new Set(["text", "image"])
+
+/**
+ * Copilot's chat/completions only takes text and images. Reject anything
+ * else (documents/PDFs, search results, ...) instead of silently dropping it,
+ * which would leave the model answering without the content.
+ */
+function assertSupportedBlocks(
+  blocks: ReadonlyArray<{ type: string }>,
+  allowed: ReadonlySet<string>,
+  where: string,
+): void {
+  for (const block of blocks) {
+    if (!allowed.has(block.type)) {
+      throw new AnthropicRequestError(
+        `${where}: content block type "${block.type}" is not supported by this endpoint (only ${[...allowed].join(", ")}).`,
+      )
+    }
+  }
+}
+
 function handleUserMessage(message: AnthropicUserMessage): Array<Message> {
   const newMessages: Array<Message> = []
 
   if (Array.isArray(message.content)) {
+    assertSupportedBlocks(message.content, USER_BLOCK_TYPES, "messages")
+    for (const block of message.content) {
+      if (block.type === "tool_result" && Array.isArray(block.content)) {
+        assertSupportedBlocks(
+          block.content,
+          TOOL_RESULT_BLOCK_TYPES,
+          "tool_result",
+        )
+      }
+    }
     const toolResultBlocks = message.content.filter(
       (block): block is AnthropicToolResultBlock =>
         block.type === "tool_result",
@@ -143,21 +188,17 @@ function handleAssistantMessage(
     (block): block is AnthropicTextBlock => block.type === "text",
   )
 
-  const thinkingBlocks = message.content.filter(
-    (block): block is AnthropicThinkingBlock => block.type === "thinking",
+  const reasoning = translateThinkingBlocks(
+    message.content.filter(
+      (block): block is AnthropicThinkingBlock => block.type === "thinking",
+    ),
   )
-
-  // Combine text and thinking blocks, as OpenAI doesn't have separate thinking blocks
-  const allTextContent = [
-    ...textBlocks.map((b) => b.text),
-    ...thinkingBlocks.map((b) => b.thinking),
-  ].join("\n\n")
 
   return toolUseBlocks.length > 0 ?
       [
         {
           role: "assistant",
-          content: allTextContent || null,
+          content: textBlocks.map((b) => b.text).join("\n\n") || null,
           tool_calls: toolUseBlocks.map((toolUse) => ({
             id: toolUse.id,
             type: "function",
@@ -166,14 +207,32 @@ function handleAssistantMessage(
               arguments: JSON.stringify(toolUse.input),
             },
           })),
+          ...reasoning,
         },
       ]
     : [
         {
           role: "assistant",
           content: mapContent(message.content),
+          ...reasoning,
         },
       ]
+}
+
+/**
+ * Thinking goes back upstream in Copilot's reasoning fields, never as visible
+ * text: replayed as text, the model reads its past thinking as things it said
+ * to the user. Unsigned thinking is dropped — Copilot only issued signed ones.
+ */
+function translateThinkingBlocks(
+  blocks: Array<AnthropicThinkingBlock>,
+): Pick<Message, "reasoning_text" | "reasoning_opaque"> {
+  const signature = blocks.findLast((b) => b.signature)?.signature
+  if (!signature) return {}
+  return {
+    reasoning_text: blocks.map((b) => b.thinking).join("\n\n"),
+    reasoning_opaque: signature,
+  }
 }
 
 function mapContent(
@@ -191,11 +250,8 @@ function mapContent(
   const hasImage = content.some((block) => block.type === "image")
   if (!hasImage) {
     return content
-      .filter(
-        (block): block is AnthropicTextBlock | AnthropicThinkingBlock =>
-          block.type === "text" || block.type === "thinking",
-      )
-      .map((block) => (block.type === "text" ? block.text : block.thinking))
+      .filter((block): block is AnthropicTextBlock => block.type === "text")
+      .map((block) => block.text)
       .join("\n\n")
   }
 
@@ -204,11 +260,6 @@ function mapContent(
     switch (block.type) {
       case "text": {
         contentParts.push({ type: "text", text: block.text })
-
-        break
-      }
-      case "thinking": {
-        contentParts.push({ type: "text", text: block.thinking })
 
         break
       }
@@ -282,6 +333,7 @@ export function translateToAnthropic(
   response: ChatCompletionResponse,
 ): AnthropicResponse {
   // Merge content from all choices
+  const allThinkingBlocks: Array<AnthropicThinkingBlock> = []
   const allTextBlocks: Array<AnthropicTextBlock> = []
   const allToolUseBlocks: Array<AnthropicToolUseBlock> = []
   let stopReason: "stop" | "length" | "tool_calls" | "content_filter" | null =
@@ -290,6 +342,7 @@ export function translateToAnthropic(
 
   // Process all choices to extract text and tool use blocks
   for (const choice of response.choices) {
+    allThinkingBlocks.push(...getAnthropicThinkingBlocks(choice.message))
     const textBlocks = getAnthropicTextBlocks(choice.message.content)
     const toolUseBlocks = getAnthropicToolUseBlocks(choice.message.tool_calls)
 
@@ -302,14 +355,12 @@ export function translateToAnthropic(
     }
   }
 
-  // Note: GitHub Copilot doesn't generate thinking blocks, so we don't include them in responses
-
   return {
     id: response.id,
     type: "message",
     role: "assistant",
     model: response.model,
-    content: [...allTextBlocks, ...allToolUseBlocks],
+    content: [...allThinkingBlocks, ...allTextBlocks, ...allToolUseBlocks],
     stop_reason: mapOpenAIStopReasonToAnthropic(stopReason),
     stop_sequence: null,
     usage: {
@@ -324,6 +375,19 @@ export function translateToAnthropic(
       }),
     },
   }
+}
+
+function getAnthropicThinkingBlocks(
+  message: ChatCompletionResponse["choices"][number]["message"],
+): Array<AnthropicThinkingBlock> {
+  if (!message.reasoning_text) return []
+  return [
+    {
+      type: "thinking",
+      thinking: message.reasoning_text,
+      signature: message.reasoning_opaque ?? "",
+    },
+  ]
 }
 
 function getAnthropicTextBlocks(

@@ -104,6 +104,19 @@ export async function handleResponses(c: Context) {
       } catch {
         // ignore
       }
+      // Headers are already sent, so the failure goes out as the Responses
+      // API's in-stream `error` event.
+      const event = {
+        type: "error",
+        code: "server_error",
+        message: err instanceof Error ? err.message : String(err),
+        param: null,
+      }
+      await writer
+        .write(
+          encoder.encode(`event: error\ndata: ${JSON.stringify(event)}\n\n`),
+        )
+        .catch(() => {})
     } finally {
       heartbeat.stop()
       reader.releaseLock()

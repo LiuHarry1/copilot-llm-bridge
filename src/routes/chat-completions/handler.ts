@@ -4,6 +4,7 @@ import consola from "consola"
 import { streamSSE, type SSEMessage } from "hono/streaming"
 
 import { awaitApproval } from "~/lib/approval"
+import { openAIErrorBody } from "~/lib/error"
 import { isReasoningModel } from "~/lib/model-capabilities"
 import { checkRateLimit } from "~/lib/rate-limit"
 import { startSseHeartbeat } from "~/lib/sse-heartbeat"
@@ -12,9 +13,15 @@ import { getTokenCount } from "~/lib/tokenizer"
 import { isNullish } from "~/lib/utils"
 import {
   createChatCompletions,
+  type ChatCompletionChunk,
   type ChatCompletionResponse,
   type ChatCompletionsPayload,
 } from "~/services/copilot/create-chat-completions"
+
+import {
+  normalizeChatCompletion,
+  normalizeChatCompletionChunk,
+} from "./normalize"
 
 export async function handleCompletion(c: Context) {
   await checkRateLimit(state)
@@ -68,7 +75,7 @@ export async function handleCompletion(c: Context) {
 
   if (isNonStreaming(response)) {
     consola.debug("Non-streaming response:", JSON.stringify(response))
-    return c.json(response)
+    return c.json(normalizeChatCompletion(response, payload.n))
   }
 
   consola.debug("Streaming response")
@@ -79,14 +86,38 @@ export async function handleCompletion(c: Context) {
       for await (const chunk of response) {
         if (stream.aborted || stream.closed) break
         consola.debug("Streaming chunk:", JSON.stringify(chunk))
-        await stream.writeSSE(chunk as SSEMessage)
+        await stream.writeSSE(normalizeSseChunk(chunk as SSEMessage))
       }
     } catch (err) {
       consola.error("Chat completions upstream stream error:", err)
+      if (!stream.aborted && !stream.closed) {
+        // Headers are already sent; OpenAI reports mid-stream failures as an
+        // error object in a data frame.
+        const body = openAIErrorBody(500, {
+          message: err instanceof Error ? err.message : String(err),
+        })
+        await stream.writeSSE({ data: JSON.stringify(body) })
+      }
     } finally {
       heartbeat.stop()
     }
   })
+}
+
+function normalizeSseChunk(message: SSEMessage): SSEMessage {
+  if (typeof message.data !== "string" || message.data === "[DONE]") {
+    return message
+  }
+  try {
+    const chunk = JSON.parse(message.data) as ChatCompletionChunk
+    if (!Array.isArray(chunk.choices)) return message
+    return {
+      ...message,
+      data: JSON.stringify(normalizeChatCompletionChunk(chunk)),
+    }
+  } catch {
+    return message
+  }
 }
 
 const isNonStreaming = (

@@ -6,6 +6,32 @@ import {
 } from "./anthropic-types"
 import { mapOpenAIStopReasonToAnthropic } from "./utils"
 
+function closeOpenBlock(
+  state: AnthropicStreamState,
+  events: Array<AnthropicStreamEventData>,
+): void {
+  if (!state.contentBlockOpen) return
+  events.push({ type: "content_block_stop", index: state.contentBlockIndex })
+  state.contentBlockIndex++
+  state.contentBlockOpen = false
+  state.thinkingBlockOpen = false
+}
+
+function openThinkingBlock(
+  state: AnthropicStreamState,
+  events: Array<AnthropicStreamEventData>,
+): void {
+  if (state.thinkingBlockOpen) return
+  closeOpenBlock(state, events)
+  events.push({
+    type: "content_block_start",
+    index: state.contentBlockIndex,
+    content_block: { type: "thinking", thinking: "", signature: "" },
+  })
+  state.contentBlockOpen = true
+  state.thinkingBlockOpen = true
+}
+
 function isToolBlockOpen(state: AnthropicStreamState): boolean {
   if (!state.contentBlockOpen) {
     return false
@@ -57,15 +83,30 @@ export function translateChunkToAnthropicEvents(
     state.messageStartSent = true
   }
 
+  if (delta.reasoning_text) {
+    openThinkingBlock(state, events)
+    events.push({
+      type: "content_block_delta",
+      index: state.contentBlockIndex,
+      delta: { type: "thinking_delta", thinking: delta.reasoning_text },
+    })
+  }
+
+  // The signature arrives once, after the last reasoning_text and before any content.
+  if (delta.reasoning_opaque) {
+    openThinkingBlock(state, events)
+    events.push({
+      type: "content_block_delta",
+      index: state.contentBlockIndex,
+      delta: { type: "signature_delta", signature: delta.reasoning_opaque },
+    })
+    closeOpenBlock(state, events)
+  }
+
   if (delta.content) {
-    if (isToolBlockOpen(state)) {
-      // A tool block was open, so close it before starting a text block.
-      events.push({
-        type: "content_block_stop",
-        index: state.contentBlockIndex,
-      })
-      state.contentBlockIndex++
-      state.contentBlockOpen = false
+    if (isToolBlockOpen(state) || state.thinkingBlockOpen) {
+      // Close a tool or thinking block before starting a text block.
+      closeOpenBlock(state, events)
     }
 
     if (!state.contentBlockOpen) {
@@ -94,15 +135,8 @@ export function translateChunkToAnthropicEvents(
     for (const toolCall of delta.tool_calls) {
       if (toolCall.id && toolCall.function?.name) {
         // New tool call starting.
-        if (state.contentBlockOpen) {
-          // Close any previously open block.
-          events.push({
-            type: "content_block_stop",
-            index: state.contentBlockIndex,
-          })
-          state.contentBlockIndex++
-          state.contentBlockOpen = false
-        }
+        // Close any previously open block.
+        closeOpenBlock(state, events)
 
         const anthropicBlockIndex = state.contentBlockIndex
         state.toolCalls[toolCall.index] = {
@@ -143,13 +177,7 @@ export function translateChunkToAnthropicEvents(
   }
 
   if (choice.finish_reason) {
-    if (state.contentBlockOpen) {
-      events.push({
-        type: "content_block_stop",
-        index: state.contentBlockIndex,
-      })
-      state.contentBlockOpen = false
-    }
+    closeOpenBlock(state, events)
 
     events.push(
       {

@@ -38,7 +38,13 @@ const anthropicMessageResponseSchema = z.object({
     ]),
   ),
   model: z.string(),
-  stop_reason: z.enum(["end_turn", "max_tokens", "stop_sequence", "tool_use"]),
+  stop_reason: z.enum([
+    "end_turn",
+    "max_tokens",
+    "stop_sequence",
+    "tool_use",
+    "refusal",
+  ]),
   stop_sequence: z.string().nullable(),
   usage: anthropicUsageSchema,
 })
@@ -188,6 +194,29 @@ describe("OpenAI to Anthropic Non-Streaming Response Translation", () => {
 
     expect(isValidAnthropicResponse(anthropicResponse)).toBe(true)
     expect(anthropicResponse.stop_reason).toBe("max_tokens")
+  })
+
+  test("should translate a content-filtered response to a refusal", () => {
+    const openAIResponse: ChatCompletionResponse = {
+      id: "chatcmpl-cf",
+      object: "chat.completion",
+      created: 1677652288,
+      model: "claude-opus-5.5",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: null },
+          finish_reason: "content_filter",
+          logprobs: null,
+        },
+      ],
+    }
+
+    const anthropicResponse = translateToAnthropic(openAIResponse)
+
+    expect(isValidAnthropicResponse(anthropicResponse)).toBe(true)
+    expect(anthropicResponse.stop_reason).toBe("refusal")
+    expect(anthropicResponse.content).toEqual([])
   })
 })
 
@@ -361,5 +390,116 @@ describe("OpenAI to Anthropic Streaming Response Translation", () => {
     for (const event of translatedStream) {
       expect(isValidAnthropicStreamEvent(event)).toBe(true)
     }
+  })
+})
+
+function chunk(
+  delta: ChatCompletionChunk["choices"][number]["delta"],
+  finish_reason: ChatCompletionChunk["choices"][number]["finish_reason"] = null,
+): ChatCompletionChunk {
+  return {
+    id: "cmpl-3",
+    object: "chat.completion.chunk",
+    created: 1677652288,
+    model: "claude-sonnet-5.5",
+    choices: [{ index: 0, delta, finish_reason, logprobs: null }],
+  }
+}
+
+describe("Copilot reasoning to Anthropic thinking", () => {
+  test("should put non-streaming reasoning in a leading thinking block", () => {
+    const response: ChatCompletionResponse = {
+      id: "cmpl-4",
+      object: "chat.completion",
+      created: 1677652288,
+      model: "claude-sonnet-5.5",
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: "49",
+            reasoning_text: "7 packs of 3 cover 20.",
+            reasoning_opaque: "opaque-sig",
+          },
+          finish_reason: "stop",
+          logprobs: null,
+        },
+      ],
+    }
+    expect(translateToAnthropic(response).content).toEqual([
+      {
+        type: "thinking",
+        thinking: "7 packs of 3 cover 20.",
+        signature: "opaque-sig",
+      },
+      { type: "text", text: "49" },
+    ])
+  })
+
+  test("should translate Copilot reasoning into a signed thinking block", () => {
+    // Order observed from Copilot: reasoning_text…, reasoning_opaque, content…, tool_calls…
+    const openAIStream = [
+      chunk({ role: "assistant", reasoning_text: "Need the " }),
+      chunk({ reasoning_text: "price first." }),
+      chunk({ reasoning_opaque: "opaque-sig" }),
+      chunk({ content: "Checking." }),
+      chunk({
+        tool_calls: [
+          {
+            index: 0,
+            id: "call_1",
+            type: "function",
+            function: { name: "get_price", arguments: "{}" },
+          },
+        ],
+      }),
+      chunk({}, "tool_calls"),
+    ]
+    const streamState: AnthropicStreamState = {
+      messageStartSent: false,
+      contentBlockIndex: 0,
+      contentBlockOpen: false,
+      toolCalls: {},
+    }
+    const events = openAIStream.flatMap((c) =>
+      translateChunkToAnthropicEvents(c, streamState),
+    )
+
+    for (const event of events) {
+      expect(isValidAnthropicStreamEvent(event)).toBe(true)
+    }
+    const starts = events.flatMap((e) =>
+      e.type === "content_block_start" ?
+        [`${e.index}:${e.content_block.type}`]
+      : [],
+    )
+    expect(starts).toEqual(["0:thinking", "1:text", "2:tool_use"])
+    const thinking = events
+      .flatMap((e) =>
+        e.type === "content_block_delta" && e.delta.type === "thinking_delta" ?
+          [e.delta.thinking]
+        : [],
+      )
+      .join("")
+    expect(thinking).toBe("Need the price first.")
+    const signature = events.find(
+      (e) =>
+        e.type === "content_block_delta" && e.delta.type === "signature_delta",
+    )
+    expect(signature).toMatchObject({
+      index: 0,
+      delta: { signature: "opaque-sig" },
+    })
+    const stops = events.flatMap((e) =>
+      e.type === "content_block_stop" ? [e.index] : [],
+    )
+    expect(stops).toEqual([0, 1, 2])
+    const texts = events.flatMap((e) =>
+      e.type === "content_block_delta" && e.delta.type === "text_delta" ?
+        [e.delta.text]
+      : [],
+    )
+    expect(texts).toEqual(["Checking."])
   })
 })

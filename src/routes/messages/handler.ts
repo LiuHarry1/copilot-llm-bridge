@@ -9,19 +9,19 @@ import { startSseHeartbeat } from "~/lib/sse-heartbeat"
 import { state } from "~/lib/state"
 import {
   createChatCompletions,
-  type ChatCompletionChunk,
   type ChatCompletionResponse,
 } from "~/services/copilot/create-chat-completions"
 
-import {
-  type AnthropicMessagesPayload,
-  type AnthropicStreamState,
-} from "./anthropic-types"
+import { type AnthropicMessagesPayload } from "./anthropic-types"
+import { anthropicErrorBody } from "./errors"
 import {
   translateToAnthropic,
   translateToOpenAI,
 } from "./non-stream-translation"
-import { translateChunkToAnthropicEvents } from "./stream-translation"
+import {
+  collectAnthropicResponse,
+  translateUpstreamStream,
+} from "./upstream-stream"
 
 export async function handleCompletion(c: Context) {
   await checkRateLimit(state)
@@ -30,6 +30,11 @@ export async function handleCompletion(c: Context) {
   consola.debug("Anthropic request payload:", JSON.stringify(anthropicPayload))
 
   const openAIPayload = translateToOpenAI(anthropicPayload)
+  // Copilot only returns thinking on streamed responses; stream upstream and
+  // fold the events back into one message for non-streaming callers.
+  if (!anthropicPayload.stream && openAIPayload.reasoning_effort) {
+    openAIPayload.stream = true
+  }
   consola.debug(
     "Translated OpenAI request payload:",
     JSON.stringify(openAIPayload),
@@ -56,42 +61,41 @@ export async function handleCompletion(c: Context) {
     return c.json(anthropicResponse)
   }
 
+  if (!anthropicPayload.stream) {
+    const anthropicResponse = await collectAnthropicResponse(
+      translateUpstreamStream(response),
+    )
+    consola.debug(
+      "Collected Anthropic response:",
+      JSON.stringify(anthropicResponse),
+    )
+    return c.json(anthropicResponse)
+  }
+
   consola.debug("Streaming response from Copilot")
   c.header("X-Accel-Buffering", "no")
   return streamSSE(c, async (stream) => {
     const heartbeat = startSseHeartbeat(stream)
-    const streamState: AnthropicStreamState = {
-      messageStartSent: false,
-      contentBlockIndex: 0,
-      contentBlockOpen: false,
-      toolCalls: {},
-    }
-
     try {
-      for await (const rawEvent of response) {
+      for await (const event of translateUpstreamStream(response)) {
         if (stream.aborted || stream.closed) break
-        consola.debug("Copilot raw stream event:", JSON.stringify(rawEvent))
-        if (rawEvent.data === "[DONE]") {
-          break
-        }
-
-        if (!rawEvent.data) {
-          continue
-        }
-
-        const chunk = JSON.parse(rawEvent.data) as ChatCompletionChunk
-        const events = translateChunkToAnthropicEvents(chunk, streamState)
-
-        for (const event of events) {
-          consola.debug("Translated Anthropic event:", JSON.stringify(event))
-          await stream.writeSSE({
-            event: event.type,
-            data: JSON.stringify(event),
-          })
-        }
+        consola.debug("Translated Anthropic event:", JSON.stringify(event))
+        await stream.writeSSE({
+          event: event.type,
+          data: JSON.stringify(event),
+        })
       }
     } catch (err) {
       consola.error("Anthropic-translated upstream stream error:", err)
+      if (!stream.aborted && !stream.closed) {
+        // Headers are already sent, so the failure goes out as the
+        // Messages API's in-stream `error` event.
+        const event = anthropicErrorBody(
+          500,
+          err instanceof Error ? err.message : String(err),
+        )
+        await stream.writeSSE({ event: "error", data: JSON.stringify(event) })
+      }
     } finally {
       heartbeat.stop()
     }

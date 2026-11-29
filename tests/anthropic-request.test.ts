@@ -136,6 +136,7 @@ describe("Anthropic to OpenAI translation logic", () => {
             {
               type: "thinking",
               thinking: "Let me think about this simple math problem...",
+              signature: "sig-1",
             },
             { type: "text", text: "2+2 equals 4." },
           ],
@@ -146,14 +147,66 @@ describe("Anthropic to OpenAI translation logic", () => {
     const openAIPayload = translateToOpenAI(anthropicPayload)
     expect(isValidChatCompletionRequest(openAIPayload)).toBe(true)
 
-    // Check that thinking content is combined with text content
+    // Thinking goes back as reasoning fields, never into the visible text
     const assistantMessage = openAIPayload.messages.find(
       (m) => m.role === "assistant",
     )
-    expect(assistantMessage?.content).toContain(
+    expect(assistantMessage?.content).toBe("2+2 equals 4.")
+    expect(assistantMessage?.reasoning_text).toBe(
       "Let me think about this simple math problem...",
     )
-    expect(assistantMessage?.content).toContain("2+2 equals 4.")
+    expect(assistantMessage?.reasoning_opaque).toBe("sig-1")
+  })
+
+  test("should drop unsigned thinking blocks", () => {
+    const anthropicPayload: AnthropicMessagesPayload = {
+      model: "claude-sonnet-5.5",
+      messages: [
+        { role: "user", content: "What is 2+2?" },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "unsigned notes" },
+            { type: "text", text: "4" },
+          ],
+        },
+      ],
+      max_tokens: 100,
+    }
+    const assistantMessage = translateToOpenAI(anthropicPayload).messages.find(
+      (m) => m.role === "assistant",
+    )
+    expect(assistantMessage?.content).toBe("4")
+    expect(assistantMessage?.reasoning_text).toBeUndefined()
+  })
+
+  test("should map thinking settings to reasoning_effort", () => {
+    const base: AnthropicMessagesPayload = {
+      model: "claude-sonnet-5.5",
+      messages: [{ role: "user", content: "hi" }],
+      max_tokens: 100,
+    }
+    expect(translateToOpenAI(base).reasoning_effort).toBeUndefined()
+    expect(
+      translateToOpenAI({ ...base, thinking: { type: "adaptive" } })
+        .reasoning_effort,
+    ).toBe("medium")
+    expect(
+      translateToOpenAI({
+        ...base,
+        thinking: { type: "enabled", budget_tokens: 1024 },
+      }).reasoning_effort,
+    ).toBe("low")
+    expect(
+      translateToOpenAI({
+        ...base,
+        thinking: { type: "enabled", budget_tokens: 32000 },
+      }).reasoning_effort,
+    ).toBe("high")
+    expect(
+      translateToOpenAI({ ...base, thinking: { type: "disabled" } })
+        .reasoning_effort,
+    ).toBeUndefined()
   })
 
   test("should handle thinking blocks with tool calls", () => {
@@ -168,6 +221,7 @@ describe("Anthropic to OpenAI translation logic", () => {
               type: "thinking",
               thinking:
                 "I need to call the weather API to get current weather information.",
+              signature: "sig-2",
             },
             { type: "text", text: "I'll check the weather for you." },
             {
@@ -184,16 +238,14 @@ describe("Anthropic to OpenAI translation logic", () => {
     const openAIPayload = translateToOpenAI(anthropicPayload)
     expect(isValidChatCompletionRequest(openAIPayload)).toBe(true)
 
-    // Check that thinking content is included in the message content
     const assistantMessage = openAIPayload.messages.find(
       (m) => m.role === "assistant",
     )
-    expect(assistantMessage?.content).toContain(
+    expect(assistantMessage?.content).toBe("I'll check the weather for you.")
+    expect(assistantMessage?.reasoning_text).toContain(
       "I need to call the weather API",
     )
-    expect(assistantMessage?.content).toContain(
-      "I'll check the weather for you.",
-    )
+    expect(assistantMessage?.reasoning_opaque).toBe("sig-2")
     expect(assistantMessage?.tool_calls).toHaveLength(1)
     expect(assistantMessage?.tool_calls?.[0].function.name).toBe("get_weather")
   })
