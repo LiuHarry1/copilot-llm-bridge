@@ -2,7 +2,7 @@
   "lockfileVersion": 1,
   "workspaces": {
     "": {
-      "name": "copilot-api",
+      "name": "copilot-llm-bridge",
       "dependencies": {
         "@hono/swagger-ui": "^0.6.1",
         "citty": "^0.1.6",

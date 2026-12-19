@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Smoke-test vision (image + dog question) against copilot-api:
+Smoke-test vision (image + dog question) against Copilot LLM Bridge:
   POST {base}/chat/completions
   POST {base}/responses
 
@@ -170,7 +170,7 @@ def main() -> None:
     parser.add_argument(
         "--base-url",
         default="http://localhost:4141",
-        help="copilot-api base URL (no trailing path)",
+        help="Copilot LLM Bridge base URL (no trailing path)",
     )
     parser.add_argument("--model", default="gpt-5.2")
     parser.add_argument(

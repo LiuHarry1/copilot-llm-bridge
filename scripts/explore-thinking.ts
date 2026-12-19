@@ -3,8 +3,8 @@
  * Probe whether a Messages-compatible endpoint returns `thinking` / reasoning blocks.
  *
  * Targets:
- * - Local copilot-api: `http://localhost:4141/v1/messages` (default) — thinking is usually dropped upstream.
- * - Local copilot-api chat completions passthrough: `--mode chat --url http://localhost:4141/v1/chat/completions`.
+ * - Local Copilot LLM Bridge: `http://localhost:4141/v1/messages` (default) — thinking is usually dropped upstream.
+ * - Local chat completions passthrough: `--mode chat --url http://localhost:4141/v1/chat/completions`.
  * - Anthropic API: `--provider anthropic` — uses ANTHROPIC_API_KEY from the environment.
  *
  * Never pass tokens on the CLI; use environment variables only.
@@ -422,7 +422,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    "\nDone. If `thinking` never appears via local copilot-api, the proxy likely strips the request field and/or Copilot does not return reasoning deltas.",
+    "\nDone. If `thinking` never appears via Copilot LLM Bridge, the proxy likely strips the request field and/or Copilot does not return reasoning deltas.",
   )
 }
 

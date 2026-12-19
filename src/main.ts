@@ -9,9 +9,9 @@ import { start } from "./start"
 
 const main = defineCommand({
   meta: {
-    name: "copilot-api",
+    name: "copilot-llm-bridge",
     description:
-      "A wrapper around GitHub Copilot API to make it OpenAI compatible, making it usable for other tools.",
+      "Use your GitHub Copilot models through OpenAI-compatible APIs and the Anthropic Messages API.",
   },
   subCommands: { auth, start, "check-usage": checkUsage, debug },
 })

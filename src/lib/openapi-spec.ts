@@ -241,13 +241,18 @@ const editImage = {
 export const openApiDocument = {
   openapi: "3.0.3",
   info: {
-    title: "copilot-api",
-    description: `GitHub Copilot exposed as OpenAI- and Anthropic-compatible HTTP APIs. Chat, embeddings, and responses bodies follow the upstream OpenAI API. /v1/messages follows the Anthropic Messages API. The server uses tokens from copilot-api auth (not per-request API keys unless your client sends them).`,
+    title: "Copilot LLM Bridge",
+    description:
+      "Use your GitHub Copilot models through OpenAI-compatible APIs and the Anthropic Messages API. The server uses its configured GitHub Copilot account, not the API key supplied by a client.",
+    license: {
+      name: "MIT",
+      url: "https://github.com/LiuHarry1/copilot-llm-bridge/blob/master/LICENSE",
+    },
     version: "0.7.0",
   },
   externalDocs: {
     description: "Project README",
-    url: "https://github.com/ericc-ch/copilot-api",
+    url: "https://github.com/LiuHarry1/copilot-llm-bridge#readme",
   },
   tags: [
     { name: "meta", description: "Health and documentation" },

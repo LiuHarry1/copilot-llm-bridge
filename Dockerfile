@@ -10,9 +10,14 @@ RUN bun run build
 FROM oven/bun:1.2.19-alpine AS runner
 WORKDIR /app
 
+LABEL org.opencontainers.image.title="Copilot LLM Bridge" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/LiuHarry1/copilot-llm-bridge"
+
 COPY ./package.json ./bun.lock ./
 RUN bun install --frozen-lockfile --production --ignore-scripts --no-cache
 
+COPY ./LICENSE ./
 COPY --from=builder /app/dist ./dist
 
 EXPOSE 4141

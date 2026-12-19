@@ -1,4 +1,8 @@
-# Copilot API Proxy
+# Copilot LLM Bridge
+
+Use your GitHub Copilot models through OpenAI-compatible APIs and the Anthropic Messages API. Discover available models, generate and edit [images](#images), or create [text embeddings](#text-embeddings) with configurable dimensions.
+
+Maintained by **Harry Liu** · [MIT License](LICENSE) · [Installation](#installation) · [Docker](#using-with-docker) · [Bun](#running-from-source) · [API endpoints](#api-endpoints)
 
 > [!WARNING]
 > This is a reverse-engineered proxy of GitHub Copilot API. It is not supported by GitHub, and may break unexpectedly. Use at your own risk.
@@ -17,24 +21,20 @@
 >
 > Use this proxy responsibly to avoid account restrictions.
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/E1E519XS7W)
-
----
-
 **Note:** If you are using [opencode](https://github.com/sst/opencode), you do not need this project. Opencode supports GitHub Copilot provider out of the box.
 
 ---
 
 ## Project Overview
 
-A reverse-engineered proxy for the GitHub Copilot API that exposes it as an OpenAI and Anthropic compatible service. This allows you to use GitHub Copilot with any tool that supports the OpenAI Chat Completions API or the Anthropic Messages API, including to power [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview).
+Copilot LLM Bridge runs a local HTTP server that translates requests from OpenAI and Anthropic clients into GitHub Copilot requests. Sign in with your GitHub account, then point your SDK or a tool such as [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) at the local server.
 
 ## Features
 
 - **OpenAI & Anthropic Compatibility**: Exposes GitHub Copilot as an OpenAI-compatible API (chat completions, models, images, embeddings, responses) and Anthropic-compatible `POST /v1/messages`.
 - **Interactive API docs**: When the server is running, open **`/docs`** (Swagger UI) or **`/openapi.json`** for the bundled OpenAPI description.
 - **Claude Code Integration**: Easily configure and launch [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) to use Copilot as its backend with a simple command-line flag (`--claude-code`).
-- **Usage viewer**: A separate static page (linked when you start the server) charts Copilot quota/usage from your local `GET /usage` endpoint.
+- **Usage reporting**: Check your Copilot quota through `GET /usage` or the `check-usage` command.
 - **Rate Limit Control**: Manage API usage with rate-limiting options (`--rate-limit`) and a waiting mechanism (`--wait`) to prevent errors from rapid requests.
 - **Manual Request Approval**: Manually approve or deny each API request for fine-grained control over usage (`--manual`).
 - **Token Visibility**: Option to display GitHub and Copilot tokens during authentication and refresh for debugging (`--show-token`).
@@ -47,66 +47,60 @@ https://github.com/user-attachments/assets/7654b383-669d-4eb9-b23c-06d7aefee8c5
 
 ## Prerequisites
 
-- Bun (>= 1.2.x)
+- Docker or Bun (>= 1.2.x)
 - GitHub account with Copilot subscription (individual, business, or enterprise)
 
 ## Installation
 
-To install dependencies, run:
+Clone this repository for either installation method:
 
 ```sh
-bun install
+git clone https://github.com/LiuHarry1/copilot-llm-bridge.git
+cd copilot-llm-bridge
 ```
+
+**Upgrading an existing clone?** The CLI is now `copilot-llm-bridge`. The default port, API paths, login directory (`~/.local/share/copilot-api`) and Docker authentication volume (`copilot-api-auth`) are unchanged. You can reuse your existing login.
 
 ## Using with Docker
 
-Build image
+Build the image and sign in once. Follow the GitHub device authorization instructions in the terminal. Docker stores the login in a named volume outside the repository.
 
 ```sh
-docker build -t copilot-api .
+docker build -t copilot-llm-bridge:latest .
+docker run --rm -it -v copilot-api-auth:/root/.local/share/copilot-api \
+  copilot-llm-bridge:latest --auth
 ```
 
-Run the container
+Start the proxy and verify the model list without running inference:
 
 ```sh
-# Create a directory on your host to persist the GitHub token and related data
-mkdir -p ./copilot-data
-
-# Run the container with a bind mount to persist the token
-# This ensures your authentication survives container restarts
-
-docker run -p 4141:4141 -v $(pwd)/copilot-data:/root/.local/share/copilot-api copilot-api
+docker run -d --name copilot-llm-bridge --restart unless-stopped \
+  -p 127.0.0.1:4141:4141 \
+  -v copilot-api-auth:/root/.local/share/copilot-api \
+  copilot-llm-bridge:latest
+docker logs copilot-llm-bridge
 ```
 
-> **Note:**
-> The GitHub token and related data will be stored in `copilot-data` on your host. This is mapped to `/root/.local/share/copilot-api` inside the container, ensuring persistence across restarts.
+Once the server is ready, open [available models](http://localhost:4141/v1/models) or [Swagger UI](http://localhost:4141/docs). The OpenAI SDK base URL is `http://localhost:4141/v1`. The proxy uses the server's Copilot account and does not enforce client API keys. Keep it on a trusted machine.
 
 ### Docker with Environment Variables
 
-You can pass the GitHub token directly to the container using environment variables:
+Alternatively, if `GH_TOKEN` is already exported with a compatible Copilot login, pass the variable by name. Do not put the token in your command history or commit it to a file. The image already runs `start`, so append only the flags:
 
 ```sh
-# Build image (no token required at build time)
-docker build -t copilot-api .
-
-# Run with GitHub token (read by entrypoint at container start)
-docker run -p 4141:4141 -e GH_TOKEN=your_github_token_here copilot-api
-
-# Run with additional options
-docker run -p 4141:4141 -e GH_TOKEN=your_token copilot-api start --verbose --port 4141
+docker run --rm -p 127.0.0.1:4141:4141 -e GH_TOKEN copilot-llm-bridge:latest --rate-limit 2
 ```
 
 ### Docker Compose Example
 
 ```yaml
-version: "3.8"
 services:
-  copilot-api:
+  copilot-llm-bridge:
     build: .
     ports:
-      - "4141:4141"
+      - "127.0.0.1:4141:4141"
     environment:
-      - GH_TOKEN=your_github_token_here
+      GH_TOKEN: ${GH_TOKEN:?Export GH_TOKEN before starting Compose}
     restart: unless-stopped
 ```
 
@@ -116,31 +110,11 @@ The Docker image includes:
 - A `HEALTHCHECK` that probes `GET /` on port 4141
 - Pinned Bun base image tags in the Dockerfile for reproducible builds
 
-## Using with npx
-
-You can run the project directly using npx:
-
-```sh
-npx copilot-api@latest start
-```
-
-With options:
-
-```sh
-npx copilot-api@latest start --port 8080
-```
-
-For authentication only:
-
-```sh
-npx copilot-api@latest auth
-```
-
 ## Command Structure
 
-Copilot API now uses a subcommand structure with these main commands:
+The `copilot-llm-bridge` CLI provides these commands:
 
-- `start`: Start the Copilot API server. This command will also handle authentication if needed.
+- `start`: Start Copilot LLM Bridge and sign in if needed.
 - `auth`: Run GitHub authentication flow without starting the server. This is typically used if you need to generate a token for use with the `--github-token` option, especially in non-interactive environments.
 - `check-usage`: Show your current GitHub Copilot usage and quota information directly in the terminal (no server required).
 - `debug`: Display diagnostic information including version, runtime details, file paths, and authentication status. Useful for troubleshooting and support.
@@ -160,7 +134,7 @@ The following command line options are available for the `start` command:
 | --rate-limit   | Rate limit in seconds between requests                                        | none       | -r    |
 | --wait         | Wait instead of error when rate limit is hit                                  | false      | -w    |
 | --github-token | Provide GitHub token directly (must be generated using the `auth` subcommand) | none       | -g    |
-| --claude-code  | Generate a command to launch Claude Code with Copilot API config              | false      | -c    |
+| --claude-code  | Generate a command to launch Claude Code with Copilot LLM Bridge             | false      | -c    |
 | --show-token   | Show GitHub and Copilot tokens on fetch and refresh                           | false      | none  |
 | --proxy-env    | Initialize proxy from environment variables                                   | false      | none  |
 
@@ -303,75 +277,49 @@ Path("teal.png").write_bytes(b64decode(edited.data[0].b64_json))
 
 | Endpoint     | Method | Description                                                               |
 | ------------ | ------ | ------------------------------------------------------------------------- |
-| `GET /usage` | `GET`  | Copilot usage and quota JSON (same payload the external usage viewer uses). |
+| `GET /usage` | `GET`  | Copilot account and quota information. Keep this response private.         |
 
 ## Example Usage
 
-Using with npx:
+Run these examples from the repository root after `bun install --frozen-lockfile`:
 
 ```sh
 # Basic usage with start command
-npx copilot-api@latest start
+bun run ./src/main.ts start
 
 # Run on custom port with verbose logging
-npx copilot-api@latest start --port 8080 --verbose
+bun run ./src/main.ts start --port 8080 --verbose
 
 # Use with a business plan GitHub account
-npx copilot-api@latest start --account-type business
+bun run ./src/main.ts start --account-type business
 
 # Use with an enterprise plan GitHub account
-npx copilot-api@latest start --account-type enterprise
+bun run ./src/main.ts start --account-type enterprise
 
 # Enable manual approval for each request
-npx copilot-api@latest start --manual
+bun run ./src/main.ts start --manual
 
 # Set rate limit to 30 seconds between requests
-npx copilot-api@latest start --rate-limit 30
+bun run ./src/main.ts start --rate-limit 30
 
 # Wait instead of error when rate limit is hit
-npx copilot-api@latest start --rate-limit 30 --wait
-
-# Provide GitHub token directly
-npx copilot-api@latest start --github-token ghp_YOUR_TOKEN_HERE
+bun run ./src/main.ts start --rate-limit 30 --wait
 
 # Run only the auth flow
-npx copilot-api@latest auth
-
-# Run auth flow with verbose logging
-npx copilot-api@latest auth --verbose
+bun run ./src/main.ts auth
 
 # Show your Copilot usage/quota in the terminal (no server needed)
-npx copilot-api@latest check-usage
+bun run ./src/main.ts check-usage
 
 # Display debug information for troubleshooting
-npx copilot-api@latest debug
+bun run ./src/main.ts debug
 
 # Display debug information in JSON format
-npx copilot-api@latest debug --json
+bun run ./src/main.ts debug --json
 
 # Initialize proxy from environment variables (HTTP_PROXY, HTTPS_PROXY, etc.)
-npx copilot-api@latest start --proxy-env
+bun run ./src/main.ts start --proxy-env
 ```
-
-## Using the Usage Viewer
-
-After starting the server, a URL to the Copilot Usage Dashboard will be displayed in your console. This dashboard is a web interface for monitoring your API usage.
-
-1.  Start the server. For example, using npx:
-    ```sh
-    npx copilot-api@latest start
-    ```
-2.  The server will print a URL to the usage viewer in the console. Open it in your browser; it looks like:
-    `https://ericc-ch.github.io/copilot-api?endpoint=http://localhost:4141/usage`
-
-The dashboard provides a user-friendly interface to view your Copilot usage data:
-
-- **API Endpoint URL**: The dashboard is pre-configured to fetch data from your local server endpoint via the URL query parameter. You can change this URL to point to any other compatible API endpoint.
-- **Fetch Data**: Click the "Fetch" button to load or refresh the usage data. The dashboard will automatically fetch data on load.
-- **Usage Quotas**: View a summary of your usage quotas for different services like Chat and Completions, displayed with progress bars for a quick overview.
-- **Detailed Information**: See the full JSON response from the API for a detailed breakdown of all available usage statistics.
-- **URL-based Configuration**: You can also specify the API endpoint directly in the URL using a query parameter. This is useful for bookmarks or sharing links. For example:
-  `https://ericc-ch.github.io/copilot-api?endpoint=http://your-api-server/usage`
 
 ## Using with Claude Code
 
@@ -384,7 +332,7 @@ There are two ways to configure Claude Code to use this proxy:
 To get started, run the `start` command with the `--claude-code` flag:
 
 ```sh
-npx copilot-api@latest start --claude-code
+bun run ./src/main.ts start --claude-code
 ```
 
 You will be prompted to select a primary model and a "small, fast" model for background tasks. After selecting the models, a command will be copied to your clipboard. This command sets the necessary environment variables for Claude Code to use the proxy.
@@ -423,24 +371,31 @@ You can also read more about IDE integration here: [Add Claude Code to your IDE]
 
 ## Running from Source
 
-The project can be run from source in several ways:
+From the cloned repository, install dependencies and follow the GitHub sign-in prompt on the first run:
+
+```sh
+bun install --frozen-lockfile
+bun run ./src/main.ts start
+```
+
+Check [the model list](http://localhost:4141/v1/models) before choosing a model. For a loopback-only port mapping, use the [Docker instructions](#using-with-docker).
 
 ### Development Mode
 
 ```sh
-bun run dev
-```
-
-### Production Mode
-
-```sh
-bun run start
+bun run dev start
 ```
 
 ## Usage Tips
 
 - To avoid hitting GitHub Copilot's rate limits, you can use the following flags:
   - `--manual`: Enables manual approval for each request, giving you full control over when requests are sent.
-  - `--rate-limit <seconds>`: Enforces a minimum time interval between requests. For example, `copilot-api start --rate-limit 30` will ensure there's at least a 30-second gap between requests.
+  - `--rate-limit <seconds>`: Enforces a minimum time interval between requests. For example, run `bun run ./src/main.ts start --rate-limit 30`.
   - `--wait`: Use this with `--rate-limit`. It makes the server wait for the cooldown period to end instead of rejecting the request with an error. This is useful for clients that don't automatically retry on rate limit errors.
 - If you have a GitHub business or enterprise plan account with Copilot, use the `--account-type` flag (e.g., `--account-type business`). See the [official documentation](https://docs.github.com/en/enterprise-cloud@latest/copilot/managing-copilot/managing-github-copilot-in-your-organization/managing-access-to-github-copilot-in-your-organization/managing-github-copilot-access-to-your-organizations-network#configuring-copilot-subscription-based-network-routing-for-your-enterprise-or-organization) for more details.
+
+## License
+
+[MIT License](LICENSE) · Copyright © 2026 Harry Liu.
+
+The license covers this proxy's source code. GitHub Copilot access and usage are governed by GitHub's terms.

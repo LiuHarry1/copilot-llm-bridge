@@ -123,7 +123,7 @@ export async function runServer(options: RunServerOptions): Promise<void> {
 export const start = defineCommand({
   meta: {
     name: "start",
-    description: "Start the Copilot API server",
+    description: "Start the Copilot LLM Bridge server",
   },
   args: {
     port: {
@@ -172,7 +172,7 @@ export const start = defineCommand({
       type: "boolean",
       default: false,
       description:
-        "Generate a command to launch Claude Code with Copilot API config",
+        "Generate a command to launch Claude Code with Copilot LLM Bridge",
     },
     "show-token": {
       type: "boolean",

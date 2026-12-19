@@ -1,22 +1,24 @@
 {
-  "name": "copilot-api",
+  "name": "copilot-llm-bridge",
   "version": "0.7.0",
-  "description": "Turn GitHub Copilot into OpenAI/Anthropic API compatible server. Usable with Claude Code!",
+  "description": "Use your GitHub Copilot models through OpenAI-compatible APIs and the Anthropic Messages API.",
   "keywords": [
     "proxy",
     "github-copilot",
-    "openai-compatible"
+    "openai-compatible",
+    "anthropic"
   ],
-  "homepage": "https://github.com/ericc-ch/copilot-api",
-  "bugs": "https://github.com/ericc-ch/copilot-api/issues",
+  "homepage": "https://github.com/LiuHarry1/copilot-llm-bridge",
+  "bugs": "https://github.com/LiuHarry1/copilot-llm-bridge/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ericc-ch/copilot-api.git"
+    "url": "git+https://github.com/LiuHarry1/copilot-llm-bridge.git"
   },
-  "author": "Erick Christian <erickchristian48@gmail.com>",
+  "license": "MIT",
+  "author": "Harry Liu",
   "type": "module",
   "bin": {
-    "copilot-api": "./dist/main.js"
+    "copilot-llm-bridge": "./dist/main.js"
   },
   "files": [
     "dist"
