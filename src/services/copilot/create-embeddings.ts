@@ -1,166 +1,134 @@
-import consola from "consola"
+import { z } from "zod"
 
-import type { Model } from "~/services/copilot/get-models"
-
-import { copilotHeaders, copilotBaseUrl } from "~/lib/api-config"
-import { HTTPError } from "~/lib/error"
+import { copilotBaseUrl, copilotHeaders } from "~/lib/api-config"
+import { HTTPError, openAIErrorBody } from "~/lib/error"
 import { state } from "~/lib/state"
+import { fetchUpstream } from "~/lib/upstream"
+import { availableModels } from "~/lib/utils"
 
-function embeddingModelsFromCatalog(
-  catalog: Array<Model> | undefined,
-): Array<Model> {
-  if (!catalog?.length) return []
-  return catalog.filter((m) => {
-    const type = m.capabilities.type.toLowerCase()
-    const name = m.name.toLowerCase()
-    const family = m.capabilities.family.toLowerCase()
-    return (
-      type.includes("embed")
-      || m.id.toLowerCase().includes("embedding")
-      || name.includes("embed")
-      || family.includes("embed")
-    )
-  })
-}
+const text = z.string().refine((value) => value.trim().length > 0)
+const requestSchema = z.strictObject({
+  model: text,
+  input: z.union([text, z.array(text).min(1).max(512)]),
+  dimensions: z.int().min(1).max(1536).optional(),
+  encoding_format: z.enum(["float", "base64"]).optional(),
+})
 
-function embeddingsBadRequest(message: string): never {
-  throw new HTTPError(
-    message,
-    new Response(
-      JSON.stringify({
-        error: { message, type: "invalid_request_error" },
+export type EmbeddingRequest = z.infer<typeof requestSchema>
+
+const responseSchema = z.looseObject({
+  model: z.string().optional(),
+  data: z
+    .array(
+      z.object({
+        index: z.int().nonnegative(),
+        embedding: z.array(z.number()).min(1),
       }),
-      { status: 400, headers: { "Content-Type": "application/json" } },
-    ),
-  )
+    )
+    .min(1),
+  usage: z.looseObject({
+    prompt_tokens: z.int().nonnegative(),
+    total_tokens: z.int().nonnegative(),
+  }),
+})
+
+function invalid(
+  message: string,
+  param?: string,
+  code = "invalid_value",
+): never {
+  const body = openAIErrorBody(400, { message, param, code })
+  throw new HTTPError(message, Response.json(body, { status: 400 }))
 }
 
-/**
- * Resolve which `model` string to send to Copilot `/embeddings`. Use the exact
- * `id` from `GET /models` (do not add a `publisher/model` prefix — that causes
- * 400 when the catalog lists bare ids such as `text-embedding-3-small`). When
- * the client sends an OpenAI-style name that is not in the catalog, map to the
- * first catalog embedding model if available.
- */
-function resolveEmbeddingModelForCopilot(
-  requested: string,
-  catalog: Array<Model> | undefined,
-): string {
-  if (!catalog?.length) return requested
-
-  const embeddingOnly = embeddingModelsFromCatalog(catalog)
-  if (embeddingOnly.some((m) => m.id === requested)) return requested
-
-  if (catalog.some((m) => m.id === requested)) {
-    if (embeddingOnly.length > 0) {
-      embeddingsBadRequest(
-        `Model "${requested}" is not an embedding model. Use one of: ${embeddingOnly.map((m) => m.id).join(", ")}. GET /v1/models lists ids.`,
-      )
+export async function validateEmbeddingRequest(payload: unknown) {
+  const parsed = requestSchema.safeParse(payload)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    if (issue.code === "unrecognized_keys") {
+      invalid("Unsupported embedding parameter.", issue.keys[0])
     }
-    return requested
+    const param = issue.path.at(0)?.toString()
+    if (param === "input") {
+      invalid("Expected a non-blank string or 1–512 non-blank strings.", param)
+    }
+    invalid(`${param ?? "body"}: ${issue.message}`, param)
   }
 
-  const shortName =
-    requested.includes("/") ?
-      (requested.split("/").pop() ?? requested)
-    : requested
-  const looksLikeOpenAiEmbedding =
-    shortName === "text-embedding-3-small"
-    || shortName === "text-embedding-3-large"
-    || shortName === "text-embedding-ada-002"
-    || shortName.startsWith("text-embedding-")
-
-  if (looksLikeOpenAiEmbedding) {
-    if (embeddingOnly.length > 0) {
-      const pick = embeddingOnly[0]
-      consola.warn(
-        `[embeddings] Replacing OpenAI-style model "${requested}" with Copilot model "${pick.id}"`,
-      )
-      return pick.id
-    }
-    return requested
-  }
-
-  if (embeddingOnly.length > 0) {
-    embeddingsBadRequest(
-      `Unknown embedding model "${requested}". Use one of: ${embeddingOnly.map((m) => m.id).join(", ")}. GET /v1/models lists ids.`,
+  const { model, input, dimensions } = parsed.data
+  const entry = (await availableModels()).find((item) => item.id === model)
+  // A different model, even one with the same dimensions, changes the vector space.
+  if (entry?.capabilities.type !== "embeddings") {
+    invalid(
+      "Use an exact embedding model ID from /v1/models.",
+      "model",
+      "model_not_supported",
     )
   }
-
-  return requested
+  const maxInputs = entry.capabilities.limits?.max_inputs
+  if (
+    maxInputs !== undefined
+    && Array.isArray(input)
+    && input.length > maxInputs
+  ) {
+    invalid(`This model accepts at most ${maxInputs} inputs.`, "input")
+  }
+  // An absent flag is not a refusal: Ada accepts dimensions without declaring it.
+  if (
+    dimensions !== undefined
+    && entry.capabilities.supports.dimensions === false
+  ) {
+    invalid("This model does not support custom dimensions.", "dimensions")
+  }
+  return parsed.data
 }
 
-/**
- * Copilot CAPI `POST /embeddings` matches VS Code's `rawEmbeddingsFetch`: `input`
- * must be a JSON array of strings. A single OpenAI-style string must be wrapped
- * or the gateway responds 400.
- */
-function buildCopilotEmbeddingBody(
+function encodeBase64(vector: Array<number>) {
+  const bytes = Buffer.alloc(vector.length * 4)
+  for (const [index, value] of vector.entries()) {
+    bytes.writeFloatLE(value, index * 4)
+  }
+  return bytes.toString("base64")
+}
+
+export async function createEmbeddings(
   payload: EmbeddingRequest,
-  resolvedModel: string,
-): { model: string; input: Array<string> } {
-  const input = Array.isArray(payload.input) ? payload.input : [payload.input]
-  return { model: resolvedModel, input }
-}
-
-export const createEmbeddings = async (payload: EmbeddingRequest) => {
+  signal?: AbortSignal,
+) {
   if (!state.copilotToken) throw new Error("Copilot token not found")
-
-  const catalog = state.models?.data
-  const resolved = resolveEmbeddingModelForCopilot(payload.model, catalog)
-  const body = buildCopilotEmbeddingBody(payload, resolved)
-
-  if (resolved !== payload.model) {
-    consola.debug(
-      `[embeddings] model id for upstream: "${payload.model}" -> "${resolved}"`,
-    )
-  }
-
-  const response = await fetch(`${copilotBaseUrl(state)}/embeddings`, {
+  const { model, dimensions, encoding_format } = payload
+  const input = Array.isArray(payload.input) ? payload.input : [payload.input]
+  // Copilot always sends floats, even when asked for base64. Encode locally.
+  const response = await fetchUpstream(`${copilotBaseUrl(state)}/embeddings`, {
     method: "POST",
     headers: copilotHeaders(state),
-    body: JSON.stringify(body),
+    body: JSON.stringify({ model, input, dimensions }),
+    signal,
+    retries: 0,
+    redirect: "error",
   })
+  if (!response.ok)
+    throw new HTTPError("Copilot embeddings request failed", response)
 
-  if (!response.ok) {
-    const errorText = await response.text()
-    consola.error(
-      "Copilot embeddings request failed:",
-      response.status,
-      errorText,
-    )
-    throw new HTTPError(
-      `Failed to create embeddings (${response.status}): ${errorText.slice(0, 500)}`,
-      new Response(errorText, {
-        status: response.status,
-        headers: {
-          "Content-Type":
-            response.headers.get("content-type") ?? "application/json",
-        },
-      }),
-    )
+  const result = responseSchema.parse(await response.json())
+  const rows = result.data.sort((a, b) => a.index - b.index)
+  const width = dimensions ?? rows[0].embedding.length
+  if (
+    (result.model !== undefined && result.model !== model)
+    || rows.length !== input.length
+    || rows.some((row, i) => row.index !== i || row.embedding.length !== width)
+  ) {
+    throw new Error("Unexpected embedding model, indices or dimensions")
   }
-
-  return (await response.json()) as EmbeddingResponse
-}
-
-export interface EmbeddingRequest {
-  input: string | Array<string>
-  model: string
-}
-
-export interface Embedding {
-  object: string
-  embedding: Array<number>
-  index: number
-}
-
-export interface EmbeddingResponse {
-  object: string
-  data: Array<Embedding>
-  model: string
-  usage: {
-    prompt_tokens: number
-    total_tokens: number
+  return {
+    ...result,
+    object: "list",
+    model,
+    data: rows.map(({ index, embedding }) => ({
+      object: "embedding",
+      index,
+      embedding:
+        encoding_format === "base64" ? encodeBase64(embedding) : embedding,
+    })),
   }
 }

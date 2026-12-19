@@ -211,6 +211,40 @@ curl -sS http://localhost:4141/v1/models/gpt-image-2.5-flare
 
 The detail response preserves Copilot's catalog fields. It derives `capabilities.supports.image_generation` and `image_editing` from `supported_endpoints` when advertised. Missing fields mean unknown. An ID absent from the cache returns HTTP 404 (`model_not_found`).
 
+### Text embeddings
+
+Use `POST /v1/embeddings` or `POST /embeddings` with an exact model ID whose `capabilities.type` is `embeddings`. Unknown or non-embedding models now return HTTP 400 instead of falling back to another model. For an existing vector index, confirm which model actually produced the stored vectors before upgrading.
+
+```sh
+curl --fail-with-body -sS http://localhost:4141/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"text-embedding-3-small","input":["忘记密码怎么办？","如何重置登录密码？"],"dimensions":512,"encoding_format":"float"}' \
+  | jq '{model, usage, dimensions: [.data[].embedding | length]}'
+```
+
+With the OpenAI Python SDK:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:4141/v1", api_key="dummy", max_retries=0)
+result = client.embeddings.create(
+    model="text-embedding-3-small",
+    input=["How do I reset my password?", "I forgot my login credentials."],
+    dimensions=512,
+    encoding_format="float",
+)
+vectors = [item.embedding for item in result.data]
+assert len(vectors) == 2 and all(len(v) == 512 for v in vectors)
+```
+
+- `input` accepts a non-blank string or a batch of up to 512 non-blank strings, subject to any smaller `capabilities.limits.max_inputs`. Token ID arrays are not supported.
+- `dimensions` is optional. The proxy accepts integers from 1 to 1536, subject to upstream support. All three tested Copilot models (`text-embedding-3-small`, `text-embedding-3-small-inference`, `text-embedding-ada-002`) returned 1536 dimensions by default and 512 when requested. Availability depends on the account.
+- When Copilot omits `model`, the response reports the requested catalog ID, not a verified backend identity. In a small direct comparison, all three IDs returned identical vectors for the same inputs. Do not assume that different IDs guarantee different backends or that their vectors will always be interchangeable.
+- `encoding_format` defaults to `float` (JSON numbers). For `base64`, the proxy encodes Copilot's floats as little-endian float32 bytes. The response includes `model`, `object`, `usage` and one indexed vector per input, in input order. Unexpected vector dimensions, missing rows or conflicting model IDs return HTTP 502.
+- Set `EMBEDDING_TIMEOUT_MS` to change the upstream timeout (default `60000`). The proxy respects manual approval, rate limiting and client cancellation. It does not retry inference automatically.
+- Use the same model and dimensions for indexing and querying. When changing either, rebuild the index rather than mixing vector spaces.
+
 ### Images
 
 Use the Images API, not Chat Completions or Responses. Choose a `model` whose `supported_endpoints` includes the requested `/v1/images/...` path. The proxy never substitutes another model. [Copilot bills images separately](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/image-generation); account and organization policies apply.

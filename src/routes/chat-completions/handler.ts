@@ -48,7 +48,7 @@ export async function handleCompletion(c: Context) {
 
   if (state.manualApprove) await awaitApproval()
 
-  const defaultMaxTokens = selectedModel?.capabilities.limits.max_output_tokens
+  const defaultMaxTokens = selectedModel?.capabilities.limits?.max_output_tokens
 
   if (isReasoningModel(payload.model)) {
     if (isNullish(payload.max_completion_tokens)) {

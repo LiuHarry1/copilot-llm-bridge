@@ -12,8 +12,10 @@ export const chatCompletionsRequestExample = {
 }
 
 export const embeddingsRequestExample = {
-  model: swaggerModelPlaceholder,
-  input: "Text to embed here",
+  model: "text-embedding-3-small",
+  input: ["How do I reset my password?", "I forgot my login credentials."],
+  dimensions: 512,
+  encoding_format: "float",
 }
 
 export const anthropicMessagesRequestExample = {

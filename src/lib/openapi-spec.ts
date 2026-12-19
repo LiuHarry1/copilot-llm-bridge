@@ -53,6 +53,93 @@ const modelDetail = {
   },
 }
 
+const embeddings = {
+  post: {
+    tags: ["openai"],
+    summary: "Create text embeddings",
+    description:
+      "Use an exact embedding model ID. No model substitution. Catalog batch limits may be lower than the proxy limit.",
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            required: ["model", "input"],
+            additionalProperties: false,
+            properties: {
+              model: { type: "string", minLength: 1 },
+              input: {
+                oneOf: [
+                  { type: "string", minLength: 1 },
+                  {
+                    type: "array",
+                    minItems: 1,
+                    maxItems: 512,
+                    items: { type: "string", minLength: 1 },
+                  },
+                ],
+              },
+              dimensions: { type: "integer", minimum: 1, maximum: 1536 },
+              encoding_format: {
+                type: "string",
+                enum: ["float", "base64"],
+                default: "float",
+              },
+            },
+          },
+          example: embeddingsRequestExample,
+        },
+      },
+    },
+    responses: {
+      "200": {
+        description:
+          "Vectors in input order. Base64 encodes little-endian float32 values.",
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["object", "model", "data", "usage"],
+              properties: {
+                object: { type: "string", enum: ["list"] },
+                model: { type: "string" },
+                data: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      object: { type: "string", enum: ["embedding"] },
+                      index: { type: "integer" },
+                      embedding: {
+                        oneOf: [
+                          { type: "array", items: { type: "number" } },
+                          { type: "string", format: "byte" },
+                        ],
+                      },
+                    },
+                  },
+                },
+                usage: {
+                  type: "object",
+                  properties: {
+                    prompt_tokens: { type: "integer" },
+                    total_tokens: { type: "integer" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "400": { description: "Invalid input, parameters or model ID" },
+      "429": { description: "Rate limit exceeded" },
+      "502": { description: "Invalid or incomplete Copilot embeddings" },
+      "504": { description: "Timed out waiting for Copilot" },
+    },
+  },
+}
+
 const imageProperties = {
   model: { type: "string", example: "gpt-image-2.5-flare" },
   prompt: { type: "string", example: "A minimalist blue and purple wing logo" },
@@ -277,76 +364,8 @@ export const openApiDocument = {
     "/v1/images/generations": generateImage,
     "/images/edits": editImage,
     "/v1/images/edits": editImage,
-    "/embeddings": {
-      post: {
-        tags: ["openai"],
-        summary: "Create embeddings",
-        requestBody: {
-          required: true,
-          content: {
-            "application/json": {
-              schema: {
-                type: "object",
-                required: ["model", "input"],
-                properties: {
-                  model: { type: "string" },
-                  input: {
-                    oneOf: [
-                      { type: "string" },
-                      { type: "array", items: { type: "string" } },
-                    ],
-                  },
-                },
-              },
-              example: embeddingsRequestExample,
-            },
-          },
-        },
-        responses: {
-          "200": {
-            description: "Embedding vectors",
-            content: {
-              "application/json": { schema: { type: "object" } },
-            },
-          },
-        },
-      },
-    },
-    "/v1/embeddings": {
-      post: {
-        tags: ["openai"],
-        summary: "Create embeddings (v1 prefix)",
-        requestBody: {
-          required: true,
-          content: {
-            "application/json": {
-              schema: {
-                type: "object",
-                required: ["model", "input"],
-                properties: {
-                  model: { type: "string" },
-                  input: {
-                    oneOf: [
-                      { type: "string" },
-                      { type: "array", items: { type: "string" } },
-                    ],
-                  },
-                },
-              },
-              example: embeddingsRequestExample,
-            },
-          },
-        },
-        responses: {
-          "200": {
-            description: "Embedding vectors",
-            content: {
-              "application/json": { schema: { type: "object" } },
-            },
-          },
-        },
-      },
-    },
+    "/embeddings": embeddings,
+    "/v1/embeddings": embeddings,
     "/responses": {
       post: {
         tags: ["openai"],
