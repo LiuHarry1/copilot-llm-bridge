@@ -31,7 +31,7 @@ A reverse-engineered proxy for the GitHub Copilot API that exposes it as an Open
 
 ## Features
 
-- **OpenAI & Anthropic Compatibility**: Exposes GitHub Copilot as an OpenAI-compatible API (chat completions, models, embeddings, responses) and Anthropic-compatible `POST /v1/messages`.
+- **OpenAI & Anthropic Compatibility**: Exposes GitHub Copilot as an OpenAI-compatible API (chat completions, models, images, embeddings, responses) and Anthropic-compatible `POST /v1/messages`.
 - **Interactive API docs**: When the server is running, open **`/docs`** (Swagger UI) or **`/openapi.json`** for the bundled OpenAPI description.
 - **Claude Code Integration**: Easily configure and launch [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) to use Copilot as its backend with a simple command-line flag (`--claude-code`).
 - **Usage viewer**: A separate static page (linked when you start the server) charts Copilot quota/usage from your local `GET /usage` endpoint.
@@ -185,6 +185,9 @@ For the same OpenAI-style handlers, these paths are equivalent (pick one style y
 
 - `POST /chat/completions` and `POST /v1/chat/completions`
 - `GET /models` and `GET /v1/models`
+- `GET /models/{id}` and `GET /v1/models/{id}`
+- `POST /images/generations` and `POST /v1/images/generations`
+- `POST /images/edits` and `POST /v1/images/edits`
 - `POST /embeddings` and `POST /v1/embeddings`
 - `POST /responses` and `POST /v1/responses`
 
@@ -194,8 +197,58 @@ For the same OpenAI-style handlers, these paths are equivalent (pick one style y
 | --------------------------- | ------ | --------------------------------------------------------- |
 | `POST /v1/chat/completions` | `POST` | Creates a model response for the given chat conversation. |
 | `GET /v1/models`            | `GET`  | Lists the currently available models.                     |
+| `GET /v1/models/{id}`       | `GET`  | Returns the cached Copilot catalog entry for one model.   |
+| `POST /v1/images/generations` | `POST` | Generates a Base64 image from a JSON prompt.            |
+| `POST /v1/images/edits`     | `POST` | Edits one or combines two PNG uploads (multipart).        |
 | `POST /v1/embeddings`       | `POST` | Creates embedding vectors for the given input text.       |
 | `POST /v1/responses`        | `POST` | OpenAI Responses API–compatible endpoint (streaming supported). |
+
+To inspect a model without running inference, use its ID from the list:
+
+```sh
+curl -sS http://localhost:4141/v1/models/gpt-image-2.5-flare
+```
+
+The detail response preserves Copilot's catalog fields. It derives `capabilities.supports.image_generation` and `image_editing` from `supported_endpoints` when advertised. Missing fields mean unknown. An ID absent from the cache returns HTTP 404 (`model_not_found`).
+
+### Images
+
+Use the Images API, not Chat Completions or Responses. Choose a `model` whose `supported_endpoints` includes the requested `/v1/images/...` path. The proxy never substitutes another model. [Copilot bills images separately](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/image-generation); account and organization policies apply.
+
+```sh
+curl --fail-with-body -sS http://localhost:4141/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-image-2.5-flare","prompt":"A minimalist blue and purple wing logo","size":"1024x1024","quality":"high","background":"transparent","output_format":"png","n":1}' \
+  | jq -er '.data[0].b64_json' | base64 --decode > wing.png
+
+curl --fail-with-body -sS http://localhost:4141/v1/images/edits \
+  -F model=gpt-image-2.5-flare -F 'prompt=Change the wings to teal' \
+  -F 'image=@wing.png' -F output_format=png \
+  | jq -er '.data[0].b64_json' | base64 --decode > teal.png
+```
+
+With the OpenAI Python SDK:
+
+```python
+from base64 import b64decode
+from pathlib import Path
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:4141/v1", api_key="dummy",
+                max_retries=0, timeout=200)
+model = "gpt-image-2.5-flare"
+image = client.images.generate(model=model, prompt="A blue wing logo", output_format="png")
+Path("wing.png").write_bytes(b64decode(image.data[0].b64_json))
+edited = client.images.edit(model=model, image=Path("wing.png"),
+                            prompt="Make the wing teal", output_format="png")
+Path("teal.png").write_bytes(b64decode(edited.data[0].b64_json))
+```
+
+- `model` and `prompt` are required. Generation accepts JSON up to 256 KiB. Edits require `multipart/form-data` with `image` or repeated `image[]` fields (1–2 PNGs, 10 MiB each, 21 MiB total request).
+- Verified options: `size` = `1024x1024`, `1280x720` or `1536x1024`; `quality` = `low`, `medium` or `high`; `output_format` = `png` or `jpeg`; `background` = `opaque` or `transparent` (PNG only); `n` = `1`. Omit optional parameters for upstream defaults.
+- `transparent` requests alpha output, not a guaranteed cutout. Check the returned PNG's alpha channel if your application requires fully transparent pixels.
+- Responses include `created` and `data[0].b64_json`. No `response_format` parameter is needed. `stream: true`, masks, URL output and other unsupported options return an OpenAI-style error.
+- `IMAGE_TIMEOUT_MS` sets the upstream timeout (default `180000`, also configurable with Docker `-e IMAGE_TIMEOUT_MS=180000`). Client disconnects abort the upstream request. The proxy never retries image requests; cancellation or a timeout does not guarantee a refund.
 
 ### Anthropic compatible endpoints
 

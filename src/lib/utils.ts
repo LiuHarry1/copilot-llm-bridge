@@ -18,6 +18,11 @@ export async function cacheModels(): Promise<void> {
   state.models = models
 }
 
+export async function availableModels() {
+  if (!state.models) await cacheModels()
+  return state.models?.data ?? []
+}
+
 export const cacheVSCodeVersion = async () => {
   const response = await getVSCodeVersion()
   state.vsCodeVersion = response

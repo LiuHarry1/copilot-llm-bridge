@@ -10,6 +10,7 @@ import { openApiDocument } from "~/lib/openapi-spec"
 
 import { completionRoutes } from "./routes/chat-completions/route"
 import { embeddingRoutes } from "./routes/embeddings/route"
+import { imageRoutes } from "./routes/images/route"
 import { messageRoutes } from "./routes/messages/route"
 import { modelRoutes } from "./routes/models/route"
 import { responsesRoutes } from "./routes/responses/route"
@@ -50,6 +51,7 @@ server.get(
 server.route("/chat/completions", completionRoutes)
 server.route("/models", modelRoutes)
 server.route("/embeddings", embeddingRoutes)
+server.route("/images", imageRoutes)
 server.route("/responses", responsesRoutes)
 server.route("/usage", usageRoute)
 
@@ -57,6 +59,7 @@ server.route("/usage", usageRoute)
 server.route("/v1/chat/completions", completionRoutes)
 server.route("/v1/models", modelRoutes)
 server.route("/v1/embeddings", embeddingRoutes)
+server.route("/v1/images", imageRoutes)
 server.route("/v1/responses", responsesRoutes)
 
 // Anthropic compatible endpoints

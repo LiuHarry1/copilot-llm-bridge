@@ -82,8 +82,12 @@ export function openAIErrorBody(
 }
 
 /** Converts any failure into an OpenAI-format error response. */
-export async function forwardError(c: Context, error: unknown) {
-  consola.error("Error occurred:", error)
+export async function forwardError(
+  c: Context,
+  error: unknown,
+  { logDetails = true } = {},
+) {
+  if (logDetails) consola.error("Error occurred:", error)
 
   let status = 500
   let details: UpstreamErrorDetails = {
@@ -93,7 +97,7 @@ export async function forwardError(c: Context, error: unknown) {
   if (error instanceof HTTPError) {
     status = error.response.status
     details = parseUpstreamError(await error.response.text())
-    consola.error("HTTP error:", details)
+    if (logDetails) consola.error("HTTP error:", details)
   } else if (isTerminatedError(error)) {
     status = 502
     details = {
