@@ -66,8 +66,90 @@ describe("Anthropic error format", () => {
   })
 })
 
+describe("Anthropic system messages", () => {
+  const base = { model: "claude-opus-5.5", max_tokens: 100 }
+
+  test("keeps a trailing system message out of assistant prefill", () => {
+    const { messages } = translateToOpenAI({
+      ...base,
+      messages: [
+        { role: "user", content: "Hello" },
+        { role: "system", content: "Use short answers" },
+      ],
+    })
+    expect(messages).toEqual([
+      { role: "user", content: "Hello" },
+      { role: "system", content: "Use short answers" },
+    ])
+  })
+
+  test("preserves system blocks in place around a tool call and result", () => {
+    const { messages } = translateToOpenAI({
+      ...base,
+      stream: true,
+      system: "Global",
+      messages: [
+        { role: "user", content: "Check status" },
+        {
+          role: "system",
+          content: [
+            { type: "text", text: "Environment" },
+            { type: "text", text: "Context" },
+          ],
+        },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "t1", name: "status", input: {} }],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "t1", content: "OK" }],
+        },
+        { role: "system", content: "Post-tool context" },
+      ],
+    })
+    expect(messages).toEqual([
+      { role: "system", content: "Global" },
+      { role: "user", content: "Check status" },
+      { role: "system", content: "Environment\n\nContext" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "t1",
+            type: "function",
+            function: { name: "status", arguments: "{}" },
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: "t1", content: "OK" },
+      { role: "system", content: "Post-tool context" },
+    ])
+  })
+})
+
 describe("unsupported content", () => {
   const base = { model: "claude-opus-5.5", max_tokens: 100 }
+
+  test("rejects unknown roles instead of treating them as assistant", () => {
+    const payload = {
+      ...base,
+      messages: [{ role: "unknown", content: "Hello" }],
+    } as unknown as AnthropicMessagesPayload
+    expect(() => translateToOpenAI(payload)).toThrow(AnthropicRequestError)
+  })
+
+  test("rejects unsupported system blocks instead of losing them", () => {
+    const payload = {
+      ...base,
+      messages: [
+        { role: "user", content: "Hello" },
+        { role: "system", content: [{ type: "tool_removal", name: "status" }] },
+      ],
+    } as unknown as AnthropicMessagesPayload
+    expect(() => translateToOpenAI(payload)).toThrow(/tool_removal/)
+  })
 
   test("rejects a PDF document block instead of dropping it", () => {
     const payload = {

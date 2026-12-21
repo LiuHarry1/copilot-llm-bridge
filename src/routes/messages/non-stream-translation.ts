@@ -71,21 +71,32 @@ function translateModelName(model: string): string {
 
 function translateAnthropicMessagesToOpenAI(
   anthropicMessages: Array<AnthropicMessage>,
-  system: string | Array<AnthropicTextBlock> | undefined,
+  system: AnthropicMessagesPayload["system"],
 ): Array<Message> {
   const systemMessages = handleSystemPrompt(system)
 
-  const otherMessages = anthropicMessages.flatMap((message) =>
-    message.role === "user" ?
-      handleUserMessage(message)
-    : handleAssistantMessage(message),
-  )
+  const otherMessages = anthropicMessages.flatMap((message) => {
+    switch (message.role) {
+      case "user": {
+        return handleUserMessage(message)
+      }
+      case "assistant": {
+        return handleAssistantMessage(message)
+      }
+      case "system": {
+        return handleSystemPrompt(message.content)
+      }
+      default: {
+        throw new AnthropicRequestError("Unsupported message role")
+      }
+    }
+  })
 
   return [...systemMessages, ...otherMessages]
 }
 
 function handleSystemPrompt(
-  system: string | Array<AnthropicTextBlock> | undefined,
+  system: AnthropicMessagesPayload["system"],
 ): Array<Message> {
   if (!system) {
     return []
@@ -94,11 +105,13 @@ function handleSystemPrompt(
   if (typeof system === "string") {
     return [{ role: "system", content: system }]
   } else {
+    assertSupportedBlocks(system, SYSTEM_BLOCK_TYPES, "system")
     const systemText = system.map((block) => block.text).join("\n\n")
     return [{ role: "system", content: systemText }]
   }
 }
 
+const SYSTEM_BLOCK_TYPES = new Set(["text"])
 const USER_BLOCK_TYPES = new Set(["text", "image", "tool_result"])
 const TOOL_RESULT_BLOCK_TYPES = new Set(["text", "image"])
 
