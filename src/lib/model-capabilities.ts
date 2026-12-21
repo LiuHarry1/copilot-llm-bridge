@@ -29,10 +29,8 @@ export function normalizeTokenLimitField(
 ): ChatCompletionsPayload {
   if (!isReasoningModel(payload.model)) return payload
 
-  if (payload.max_tokens != null) {
-    if (payload.max_completion_tokens == null) {
-      payload.max_completion_tokens = payload.max_tokens
-    }
+  if (payload.max_tokens !== null && payload.max_tokens !== undefined) {
+    payload.max_completion_tokens ??= payload.max_tokens
     delete payload.max_tokens
   }
 
